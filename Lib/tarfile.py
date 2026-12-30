@@ -1830,6 +1830,8 @@ class TarFile(object):
 
     extraction_filter = None    # The default filter for extraction.
 
+    _is_output_file = None      # Set by shutil.make_archive().
+
     def __init__(self, name=None, mode="r", fileobj=None, format=None,
             tarinfo=None, dereference=None, ignore_zeros=None, encoding=None,
             errors="surrogateescape", pax_headers=None, debug=None,
@@ -2296,6 +2298,8 @@ class TarFile(object):
         stmd = statres.st_mode
         if stat.S_ISREG(stmd):
             inode = (statres.st_ino, statres.st_dev)
+            if self._is_output_file and self._is_output_file(name, statres):
+                return None
             if not self.dereference and statres.st_nlink > 1 and \
                     inode in self.inodes and arcname != self.inodes[inode]:
                 # Is it a hardlink to an already

@@ -1,0 +1,2 @@
+The built-in ZIP and tar archivers in :func:`shutil.make_archive` now
+preserve an existing archive if reading a source file raises an exception.

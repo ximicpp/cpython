@@ -2125,6 +2125,88 @@ class TestArchives(BaseTest, unittest.TestCase):
         base_name = os.path.join(tmpdir, 'archive')
         self.assertRaises(ValueError, make_archive, base_name, 'xxx')
 
+    def test_make_archive_read_error(self):
+        root_dir, base_dir = self._create_files()
+        for fmt, opener in [('tar', 'tarfile.bltn_open'),
+                            ('zip', 'zipfile.open')]:
+            if fmt not in dict(get_archive_formats()):
+                continue
+            with self.subTest(format=fmt):
+                dest = self.mkdtemp()
+                base_name = os.path.join(dest, 'backup')
+                archive = make_archive(base_name, fmt, root_dir, base_dir)
+                original = read_file(archive, binary=True)
+                # Fail when opening a file after adding the directory.
+                error = PermissionError(errno.EACCES, 'unreadable file')
+                with (unittest.mock.patch('tempfile.tempdir', dest),
+                      unittest.mock.patch(opener, side_effect=error),
+                      self.assertRaises(PermissionError) as cm):
+                    make_archive(base_name, fmt, root_dir, base_dir)
+                self.assertIs(cm.exception, error)
+                self.assertEqual(read_file(archive, binary=True), original)
+                self.assertEqual(os.listdir(dest), [os.path.basename(archive)])
+
+    @support.requires_zlib()
+    def test_make_archive_zip_too_many_open_files(self):
+        root_dir, base_dir = self._create_files()
+        base = os.path.join(self.mkdtemp(), 'backup')
+        archive = make_archive(base, 'zip', root_dir, base_dir)
+        original = read_file(archive, binary=True)
+        error = OSError(errno.EMFILE, 'too many open files')
+        with unittest.mock.patch('os.scandir', side_effect=error):
+            with self.assertRaises(OSError) as cm:
+                make_archive(base, 'zip', root_dir, base_dir)
+        self.assertIs(cm.exception, error)
+        self.assertEqual(read_file(archive, binary=True), original)
+
+    def test_make_archive_overwrite(self):
+        payload = os.urandom(4096)
+        for fmt in ('tar', 'zip'):
+            if fmt not in dict(get_archive_formats()):
+                continue
+            for size in (1, 30000):
+                with self.subTest(format=fmt, size=size), os_helper.temp_cwd():
+                    create_file('file', payload)
+                    archive = 'backup.' + fmt
+                    create_file(archive, b'x' * size)
+                    if os_helper.can_hardlink():
+                        os.link(archive, 'alias')
+                    # Exercise a copy spanning several blocks.
+                    with unittest.mock.patch('shutil.COPY_BUFSIZE', 1024):
+                        self.assertEqual(make_archive('backup', fmt), archive)
+                    if os_helper.can_hardlink():
+                        self.assertTrue(os.path.samefile(archive, 'alias'))
+                    if size == 1:
+                        self.assertGreater(os.path.getsize(archive), size)
+                    else:
+                        self.assertLess(os.path.getsize(archive), size)
+                    if fmt == 'tar':
+                        with tarfile.open(archive) as tf:
+                            self.assertEqual(tf.getnames(), ['.', './file'])
+                            with tf.extractfile('./file') as f:
+                                self.assertEqual(f.read(), payload)
+                    else:
+                        with zipfile.ZipFile(archive) as zf:
+                            self.assertEqual(zf.namelist(), ['file'])
+                            self.assertEqual(zf.read('file'), payload)
+
+    @os_helper.skip_unless_symlink
+    def test_make_archive_symlink_parent(self):
+        with os_helper.temp_cwd():
+            os.makedirs(os.path.join('real', 'sub'))
+            os.mkdir(os.path.join('real', 'out'))
+            os.mkdir('data')
+            os.symlink(os.path.join('real', 'sub'), 'link',
+                       target_is_directory=True)
+            parent = os.path.join('link', os.pardir, 'out')
+            if not os.path.isdir(parent):
+                self.skipTest("platform resolves '..' before symlinks")
+            base = os.path.join(parent, 'backup')
+            create_file(base + '.tar', b'old')
+            with unittest.mock.patch('tempfile.tempdir', 'missing'):
+                archive = make_archive(base, 'tar', base_dir='data')
+            self.assertEqual(self._tarinfo(archive), ('data',))
+
     @support.requires_zlib()
     def test_make_archive_owner_group(self):
         # testing make_archive with owner and group, with various combinations

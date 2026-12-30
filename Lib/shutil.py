@@ -1030,6 +1030,104 @@ def _get_uid(name):
         return result.pw_uid
     return None
 
+def _archive_tempfile(filename, st):
+    import tempfile
+
+    # Try the directories directly. gettempdir() can leave a probe file
+    # in the source tree if it cannot unlink it.
+    default = tempfile.tempdir
+    dirs = ([default] if default is not None
+            else tempfile._candidate_tempdir_list())
+    # Prefer the destination volume. On the same volume, try the
+    # temporary directory before the destination directory.
+    directory = os.path.dirname(os.path.realpath(filename))
+    try:
+        same_device = os.stat(dirs[0]).st_dev == st.st_dev
+    except OSError:
+        same_device = False
+    dirs.insert(1 if same_device else 0, directory)
+
+    for path in dirs:
+        try:
+            return tempfile.TemporaryFile(dir=path)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS,
+                                 errno.ENOENT, errno.ENOTDIR,
+                                 errno.ENAMETOOLONG):
+                raise
+            # A failed unlink could leave a file in the source tree.
+            if exc.filename and os.path.exists(exc.filename):
+                raise
+            error = exc
+    raise error
+
+def _write_archive(filename, write):
+    """Build the archive before overwriting a non-empty regular file."""
+    def opener(path, flags):
+        return os.open(path, flags & ~os.O_TRUNC, 0o666)
+
+    def canonical(path):
+        return os.path.normcase(os.path.realpath(os.fsdecode(path)))
+
+    def is_output(path, info):
+        for name, output in outputs:
+            if info.st_ino and output.st_ino:
+                if os.path.samestat(info, output):
+                    return True
+            # Zero file identifiers need not be unique.
+            elif (not isinstance(name, int) and
+                  canonical(path) == canonical(name)):
+                return True
+        return False
+
+    with open(filename, 'wb', opener=opener) as dst:
+        st = os.fstat(dst.fileno())
+        outputs = [(filename, st)]
+        if not st.st_size or not stat.S_ISREG(st.st_mode):
+            write(dst, is_output, staged=False)
+            return
+
+        with _archive_tempfile(filename, st) as tmp:
+            # Even an unlinked temporary file can be visible on NFS.
+            try:
+                tmp_stat = os.fstat(tmp.fileno())
+            except FileNotFoundError:
+                # Some shared folders cannot stat an unlinked file.
+                pass
+            else:
+                if (tmp_stat.st_nlink and not tmp_stat.st_ino and
+                        isinstance(tmp.name, int)):
+                    raise OSError("Cannot identify the temporary archive")
+                outputs.append((tmp.name, tmp_stat))
+            write(tmp, is_output, staged=True)
+            _copy_archive(tmp, dst, st.st_size)
+
+def _copy_archive(tmp, dst, old_size):
+    """Update the original file in place to preserve permissions and links."""
+    # Copy backwards to release temporary space as we go.
+    size = pos = tmp.tell()
+    try:
+        while pos:
+            length = min(pos, COPY_BUFSIZE)
+            pos -= length
+            tmp.seek(pos)
+            data = tmp.read(length)
+            if len(data) != length:
+                raise OSError("Unexpected end of temporary archive")
+            tmp.truncate(pos)
+            dst.seek(pos)
+            if size < old_size and pos + length == size:
+                # A writable file may still forbid shrinking. Check before
+                # overwriting any of its contents.
+                dst.truncate(size)
+            dst.write(data)
+        dst.flush()
+    except OSError:
+        # Remove any appended blocks. Overwritten data cannot be restored.
+        if size > old_size:
+            dst.truncate(old_size)
+        raise
+
 def _make_tarball(base_name, base_dir, compress="gzip", verbose=0, dry_run=0,
                   owner=None, group=None, logger=None, root_dir=None):
     """Create a (possibly compressed) tar file from all the files under
@@ -1088,15 +1186,21 @@ def _make_tarball(base_name, base_dir, compress="gzip", verbose=0, dry_run=0,
             tarinfo.uname = owner
         return tarinfo
 
-    if not dry_run:
-        tar = tarfile.open(archive_name, 'w|%s' % tar_compression)
-        arcname = base_dir
-        if root_dir is not None:
-            base_dir = os.path.join(root_dir, base_dir)
+    def _write_tar(fileobj, is_output, *, staged):
+        tar = tarfile.open(archive_name, 'w|%s' % tar_compression,
+                           fileobj=fileobj)
         try:
+            # Exclude the output before tarfile records any hard links.
+            tar._is_output_file = is_output
             tar.add(base_dir, arcname, filter=_set_uid_gid)
         finally:
             tar.close()
+
+    if not dry_run:
+        arcname = base_dir
+        if root_dir is not None:
+            base_dir = os.path.join(root_dir, base_dir)
+        _write_archive(archive_name, _write_tar)
 
     if root_dir is not None:
         archive_name = os.path.abspath(archive_name)
@@ -1124,19 +1228,22 @@ def _make_zipfile(base_name, base_dir, verbose=0, dry_run=0,
         logger.info("creating '%s' and adding '%s' to it",
                     zip_filename, base_dir)
 
-    if not dry_run:
-        with zipfile.ZipFile(zip_filename, "w",
+    def _write_zip(fileobj, is_output, *, staged):
+        def onerror(error):
+            # Staging an archive needs an extra descriptor. Don't silently
+            # replace a backup with an incomplete ZIP if we run out.
+            if staged and error.errno in (errno.EMFILE, errno.ENFILE):
+                raise error
+
+        with zipfile.ZipFile(fileobj, "w",
                              compression=zipfile.ZIP_DEFLATED) as zf:
-            arcname = os.path.normpath(base_dir)
-            if root_dir is not None:
-                base_dir = os.path.join(root_dir, base_dir)
-            base_dir = os.path.normpath(base_dir)
-            zip_stat = os.stat(zip_filename)
-            if arcname != os.curdir:
-                zf.write(base_dir, arcname)
+            if (base_arcname != os.curdir
+                    and not is_output(base_dir, os.stat(base_dir))):
+                zf.write(base_dir, base_arcname)
                 if logger is not None:
                     logger.info("adding '%s'", base_dir)
-            for dirpath, dirnames, filenames in os.walk(base_dir):
+            walk = os.walk(base_dir, onerror=onerror)
+            for dirpath, dirnames, filenames in walk:
                 arcdirpath = dirpath
                 if root_dir is not None:
                     arcdirpath = os.path.relpath(arcdirpath, root_dir)
@@ -1152,15 +1259,23 @@ def _make_zipfile(base_name, base_dir, verbose=0, dry_run=0,
                     path = os.path.normpath(path)
                     try:
                         st = os.stat(path)
-                    except OSError:
+                    except OSError as error:
+                        onerror(error)
                         continue
                     # Do not add the archive to itself.
                     if (stat.S_ISREG(st.st_mode) and
-                            not os.path.samestat(st, zip_stat)):
+                            not is_output(path, st)):
                         arcname = os.path.join(arcdirpath, name)
                         zf.write(path, arcname)
                         if logger is not None:
                             logger.info("adding '%s'", path)
+
+    if not dry_run:
+        base_arcname = os.path.normpath(base_dir)
+        if root_dir is not None:
+            base_dir = os.path.join(root_dir, base_dir)
+        base_dir = os.path.normpath(base_dir)
+        _write_archive(zip_filename, _write_zip)
 
     if root_dir is not None:
         zip_filename = os.path.abspath(zip_filename)
