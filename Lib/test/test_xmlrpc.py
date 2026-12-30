@@ -5,6 +5,7 @@ import sys
 import time
 import unittest
 from unittest import mock
+from xml.parsers.expat import ExpatError
 import xmlrpc.client as xmlrpclib
 import xmlrpc.server
 import http.client
@@ -237,6 +238,19 @@ class XMLRPCTestCase(unittest.TestCase):
             self.assertEqual(newvalue, sample)
             self.assertIs(type(newvalue), xmlrpclib.Binary)
             self.assertIsNone(m)
+
+    def test_malformed_xml(self):
+        transport = xmlrpclib.Transport()
+        transport.verbose = False
+        for data in (b'', b'<methodResponse>', b'<methodResponse></params>'):
+            with self.subTest('loads', data=data):
+                with self.assertRaises(xmlrpclib.ResponseError) as cm:
+                    xmlrpclib.loads(data)
+                self.assertIsInstance(cm.exception.__cause__, ExpatError)
+            with self.subTest('parse_response', data=data):
+                with self.assertRaises(xmlrpclib.ResponseError) as cm:
+                    transport.parse_response(io.BytesIO(data))
+                self.assertIsInstance(cm.exception.__cause__, ExpatError)
 
     def test_loads_unsupported(self):
         ResponseError = xmlrpclib.ResponseError

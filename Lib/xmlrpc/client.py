@@ -422,16 +422,21 @@ class ExpatParser:
         target.xml(encoding, None)
 
     def feed(self, data):
-        self._parser.Parse(data, False)
+        try:
+            self._parser.Parse(data, False)
+        except expat.ExpatError as exc:
+            raise ResponseError(str(exc)) from exc
 
     def close(self):
         try:
             parser = self._parser
         except AttributeError:
-            pass
-        else:
-            del self._target, self._parser # get rid of circular references
-            parser.Parse(b"", True) # end of data
+            return
+        del self._target, self._parser  # get rid of circular references
+        try:
+            parser.Parse(b"", True)  # end of data
+        except expat.ExpatError as exc:
+            raise ResponseError(str(exc)) from exc
 
 # --------------------------------------------------------------------
 # XML-RPC marshalling and unmarshalling code

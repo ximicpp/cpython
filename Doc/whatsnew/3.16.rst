@@ -1643,6 +1643,12 @@ that may require changes to your code.
   the content model declared in the DTD.
   (Contributed by Serhiy Storchaka in :gh:`81623`.)
 
+* :func:`xmlrpc.client.loads` and :class:`xmlrpc.client.ServerProxy` now wrap
+  :exc:`xml.parsers.expat.ExpatError` in :exc:`xmlrpc.client.ResponseError`
+  when parsing XML, for example if the response is empty.
+  The original exception is available as :attr:`~BaseException.__cause__`.
+  (See :gh:`54317`.)
+
 * On Windows, seeking a pipe now fails instead of silently appearing to
   succeed: :func:`os.lseek` and :meth:`~io.IOBase.seek` raise :exc:`OSError`,
   and :meth:`~io.IOBase.seekable` returns ``False``.  As a consequence,

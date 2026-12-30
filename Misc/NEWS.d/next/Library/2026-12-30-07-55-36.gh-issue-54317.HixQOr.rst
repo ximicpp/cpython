@@ -1,0 +1,2 @@
+Wrap :exc:`xml.parsers.expat.ExpatError` in :exc:`xmlrpc.client.ResponseError`
+when :mod:`xmlrpc.client` parses malformed XML, including empty responses.
