@@ -215,6 +215,13 @@ get_stack_pointer(PyObject *self, PyObject *Py_UNUSED(args))
 }
 
 static PyObject*
+get_stack_soft_limit(PyObject *self, PyObject *Py_UNUSED(args))
+{
+    _PyThreadStateImpl *tstate = (_PyThreadStateImpl *)_PyThreadState_GET();
+    return PyLong_FromSize_t(tstate->c_stack_soft_limit);
+}
+
+static PyObject*
 get_stack_margin(PyObject *self, PyObject *Py_UNUSED(args))
 {
     return PyLong_FromSize_t(_PyOS_STACK_MARGIN_BYTES);
@@ -3547,6 +3554,7 @@ static PyMethodDef module_functions[] = {
     {"get_recursion_depth", get_recursion_depth, METH_NOARGS},
     {"get_c_recursion_remaining", get_c_recursion_remaining, METH_NOARGS},
     {"get_stack_pointer", get_stack_pointer, METH_NOARGS},
+    {"get_stack_soft_limit", get_stack_soft_limit, METH_NOARGS},
     {"get_stack_margin", get_stack_margin, METH_NOARGS},
     {"stop_the_world", stop_the_world, METH_VARARGS, stop_the_world_doc},
     {"test_stop_the_world", test_stop_the_world, METH_NOARGS},

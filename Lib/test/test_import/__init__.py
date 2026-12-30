@@ -31,6 +31,7 @@ import _imp
 
 from test.support import os_helper
 from test.support import (
+    SHORT_TIMEOUT,
     STDLIB_DIR,
     swap_attr,
     swap_item,
@@ -54,6 +55,7 @@ from test.support import (
 from test.support.import_helper import (
     forget, make_legacy_pyc, unlink, unload, ready_to_import,
     DirsOnSysPath, CleanImport, import_module)
+from test.support.isolation import runInSubprocess
 from test.support.os_helper import (
     TESTFN, rmtree, temp_umask, TESTFN_UNENCODABLE)
 from test.support import script_helper
@@ -793,9 +795,14 @@ class ImportTests(unittest.TestCase):
     def test_acquire_lock_near_c_stack_limit(self):
         # _imp.acquire_lock() must refuse to take the import lock when there
         # is not enough C stack left to release it again.
+        last_sp = None
+
         def recurse(_):
+            nonlocal last_sp
             _imp.acquire_lock()
             _imp.release_lock()
+            if _testinternalcapi is not None:
+                last_sp = _testinternalcapi.get_stack_pointer()
             list(map(recurse, [None]))
 
         with infinite_recursion(100_000):
@@ -803,6 +810,59 @@ class ImportTests(unittest.TestCase):
                                         'acquiring the import lock'):
                 recurse(None)
         self.assertFalse(_imp.lock_held())
+        if _testinternalcapi is not None:
+            # gh-163691: Acquiring the lock should still succeed with less
+            # than two stack margins left before the soft limit.
+            self.assertIsNotNone(last_sp)
+            limit = _testinternalcapi.get_stack_soft_limit()
+            margin = _testinternalcapi.get_stack_margin()
+            self.assertLess(abs(last_sp - limit), 2 * margin)
+
+    @cpython_only
+    @threading_helper.requires_working_threading()
+    @skip_emscripten_stack_overflow()
+    @skip_wasi_stack_overflow()
+    @runInSubprocess(timeout=SHORT_TIMEOUT)
+    def test_import_lock_cleanup_after_recursion_error(self):
+        # gh-159652: A failed import must not leave either lock held when
+        # another thread imports the same module with the traceback alive.
+        class RecursiveFinder:
+            locks_held = None
+
+            def find_spec(self, fullname, path, target=None):
+                if fullname == name:
+                    # Re-enter both locks until the C stack check fails.
+                    self.locks_held = _imp.lock_held(), lock.locked()
+                    __import__(fullname)
+
+        errors = []
+
+        @run_with_limited_c_stack(depth=100_000)
+        def worker():
+            if threading.current_thread() is threading.main_thread():
+                self.skipTest("could not set the worker's stack size")
+            with infinite_recursion(100_000):
+                try:
+                    __import__(name)
+                except RecursionError as exc:
+                    # assertRaises() would clear the traceback.
+                    errors.append(exc)
+
+        with ready_to_import('test_gh159652', 'value = 42') as (name, _):
+            lock = importlib._bootstrap._get_module_lock(name)
+            finder = RecursiveFinder()
+            with swap_attr(sys, 'meta_path', [finder, *sys.meta_path]):
+                worker()
+
+            self.assertEqual(len(errors), 1)
+            self.assertRegex(str(errors[0]), 'acquiring the import lock')
+            self.assertIsNotNone(errors[0].__traceback__)
+            self.assertEqual(finder.locks_held, (True, True))
+            self.assertFalse(_imp.lock_held())
+            self.assertFalse(lock.locked())
+            self.assertNotIn(name, sys.modules)
+            self.assertIs(importlib._bootstrap._get_module_lock(name), lock)
+            self.assertEqual(__import__(name).value, 42)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows-specific")
     def test_dll_dependency_import(self):

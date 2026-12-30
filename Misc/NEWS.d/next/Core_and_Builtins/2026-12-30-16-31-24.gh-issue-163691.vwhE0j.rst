@@ -1,0 +1,2 @@
+Fix a regression that could cause imports such as ``import unittest`` to raise
+:exc:`RecursionError` unnecessarily on systems with a small C stack.

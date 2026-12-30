@@ -5013,8 +5013,9 @@ _imp_acquire_lock_impl(PyObject *module)
 /*[clinic end generated code: output=1aff58cb0ee1b026 input=60e9c1b4ab471ead]*/
 {
     PyThreadState *tstate = _PyThreadState_GET();
-    // Leave enough stack for importlib to release the lock.
-    if (_Py_ReachedRecursionLimitWithMargin(tstate, 2)) {
+    // Leave one stack margin for the extra C frame importlib may need
+    // to release the lock on the error path.
+    if (_Py_ReachedRecursionLimitWithMargin(tstate, 1)) {
         _PyErr_SetString(tstate, PyExc_RecursionError,
                          "maximum recursion depth exceeded while "
                          "acquiring the import lock");
