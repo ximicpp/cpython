@@ -842,6 +842,21 @@ class TestSpecifics(unittest.TestCase):
         self.assertIn(b"source code cannot contain null bytes", res.err)
 
     @support.cpython_only
+    @support.skip_emscripten_stack_overflow()
+    @support.skip_wasi_stack_overflow()
+    @support.run_with_limited_c_stack(depth=100_000)
+    def test_parser_near_c_stack_limit(self):
+        # gh-163691: Enter the parser with progressively less C stack.
+        # The debug check used to abort near the parser's stack limit.
+        def recurse(_):
+            compile(b'(42)', '<test>', 'eval')
+            list(map(recurse, [None]))
+
+        with support.infinite_recursion(100_000):
+            with self.assertRaisesRegex(MemoryError, 'Parser stack overflowed'):
+                recurse(None)
+
+    @support.cpython_only
     @unittest.skipIf(support.is_wasi, "exhausts limited stack on WASI")
     @support.run_with_limited_c_stack(500_000)
     @support.skip_emscripten_stack_overflow()

@@ -110,6 +110,17 @@ typedef struct {
     uintptr_t stack_soft_limit;
 } Parser;
 
+static inline uintptr_t
+_PyPegen_stack_limit(PyThreadState *tstate)
+{
+    uintptr_t limit = ((_PyThreadStateImpl *)tstate)->c_stack_soft_limit;
+#if _Py_STACK_GROWS_DOWN
+    return limit + _PyOS_STACK_MARGIN_BYTES;
+#else
+    return limit - _PyOS_STACK_MARGIN_BYTES;
+#endif
+}
+
 // C-stack exhaustion check run on every rule entry. The fast path compares
 // the machine stack pointer against the soft limit cached in the Parser;
 // only when the stack is nearly exhausted is the full check called.
@@ -121,7 +132,9 @@ _PyPegen_stack_exhausted(Parser *p)
 #else
     if (_Py_get_machine_stack_pointer() <= p->stack_soft_limit) {
 #endif
-        assert(!_Py_ReachedRecursionLimitWithMargin(p->tstate, 1));
+        // A call to _Py_ReachedRecursionLimitWithMargin() here would
+        // measure the stack pointer in a different frame.
+        assert(p->stack_soft_limit == _PyPegen_stack_limit(p->tstate));
         return 0;
     }
     return _Py_ReachedRecursionLimitWithMargin(p->tstate, 1);
