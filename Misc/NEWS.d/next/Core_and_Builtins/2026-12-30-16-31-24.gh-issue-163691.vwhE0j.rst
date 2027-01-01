@@ -1,2 +1,4 @@
 Fix a regression that could cause imports such as ``import unittest`` to raise
 :exc:`RecursionError` unnecessarily on systems with a small C stack.
+Fix matching tuples of exception types near the C stack limit so imports
+can fall back to source when a ``.pyc`` file is stale or has a truncated header.

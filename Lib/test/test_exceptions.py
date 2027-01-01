@@ -2901,6 +2901,27 @@ class TestInvalidExceptionMatcher(unittest.TestCase):
                 pass
 
     @cpython_only
+    @support.skip_emscripten_stack_overflow()
+    @support.skip_wasi_stack_overflow()
+    @support.run_with_limited_c_stack(depth=100_000)
+    def test_except_tuple_near_c_stack_limit(self):
+        # gh-163691: importlib uses this handler to fall back to source
+        # when a .pyc file is stale or has a truncated header.
+        def recurse(_):
+            try:
+                list(map(recurse, [None]))
+            except RecursionError:
+                try:
+                    raise EOFError
+                except (ImportError, EOFError):
+                    pass
+
+        with support.catch_unraisable_exception() as cm:
+            with support.infinite_recursion(100_000):
+                recurse(None)
+            self.assertIsNone(cm.unraisable)
+
+    @cpython_only
     @unittest.skipIf(_testcapi is None, "requires _testcapi")
     def test_given_exception_matches_nested_tuple(self):
         # Nested tuples are searched recursively.

@@ -328,6 +328,22 @@ PyErr_Occurred(void)
 }
 
 
+static int
+exception_matches_single(PyObject *err, PyObject *exc)
+{
+    /* err might be an instance, so check its class. */
+    if (PyExceptionInstance_Check(err)) {
+        err = PyExceptionInstance_Class(err);
+    }
+
+    if (PyExceptionClass_Check(err) && PyExceptionClass_Check(exc)) {
+        return PyType_IsSubtype((PyTypeObject *)err, (PyTypeObject *)exc);
+    }
+
+    return err == exc;
+}
+
+
 int
 PyErr_GivenExceptionMatches(PyObject *err, PyObject *exc)
 {
@@ -335,7 +351,22 @@ PyErr_GivenExceptionMatches(PyObject *err, PyObject *exc)
         /* maybe caused by "import exceptions" that failed early on */
         return 0;
     }
-    if (PyTuple_Check(exc)) {
+    if (!PyTuple_Check(exc)) {
+        return exception_matches_single(err, exc);
+    }
+
+    Py_ssize_t n = PyTuple_GET_SIZE(exc);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject *item = PyTuple_GET_ITEM(exc, i);
+        if (!PyTuple_Check(item)) {
+            if (exception_matches_single(err, item)) {
+                return 1;
+            }
+            continue;
+        }
+
+        // Only nested tuples require recursion. Flat tuples must still
+        // work when catching RecursionError near the C stack limit.
         PyThreadState *tstate = _PyThreadState_GET();
         if (_Py_ReachedRecursionLimitWithMargin(tstate, 2)) {
             PyObject *exc_value = _PyErr_GetRaisedException(tstate);
@@ -345,28 +376,13 @@ PyErr_GivenExceptionMatches(PyObject *err, PyObject *exc)
             PyErr_FormatUnraisable("Exception ignored while "
                                    "checking exception tuple");
             _PyErr_SetRaisedException(tstate, exc_value);
-            return 0;
+            continue;
         }
-        int res = 0;
-        Py_ssize_t n = PyTuple_GET_SIZE(exc);
-        for (Py_ssize_t i = 0; i < n; i++) {
-            /* Test recursively */
-            if (PyErr_GivenExceptionMatches(err, PyTuple_GET_ITEM(exc, i))) {
-                res = 1;
-                break;
-            }
+        if (PyErr_GivenExceptionMatches(err, item)) {
+            return 1;
         }
-        return res;
     }
-    /* err might be an instance, so check its class. */
-    if (PyExceptionInstance_Check(err))
-        err = PyExceptionInstance_Class(err);
-
-    if (PyExceptionClass_Check(err) && PyExceptionClass_Check(exc)) {
-        return PyType_IsSubtype((PyTypeObject *)err, (PyTypeObject *)exc);
-    }
-
-    return err == exc;
+    return 0;
 }
 
 
