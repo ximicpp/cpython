@@ -1,0 +1,2 @@
+Fix an assertion failure in the parser when compiling Python source near
+the C stack limit in a debug build.

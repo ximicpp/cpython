@@ -1046,12 +1046,7 @@ _PyPegen_Parser_New(struct tok_state *tok, int start_rule, int flags,
     p->tstate = PyThreadState_Get();
     // Stack limits are initialized when the thread state is attached.
     assert(((_PyThreadStateImpl *)p->tstate)->c_stack_hard_limit != 0);
-    p->stack_soft_limit = ((_PyThreadStateImpl *)p->tstate)->c_stack_soft_limit;
-#if _Py_STACK_GROWS_DOWN
-    p->stack_soft_limit += _PyOS_STACK_MARGIN_BYTES;
-#else
-    p->stack_soft_limit -= _PyOS_STACK_MARGIN_BYTES;
-#endif
+    p->stack_soft_limit = _PyPegen_stack_limit(p->tstate);
     p->level = 0;
     p->call_invalid_rules = 0;
     p->input_exhausted = 0;
